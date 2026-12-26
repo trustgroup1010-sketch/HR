@@ -1,6 +1,6 @@
 import {initializeApp} from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
 import {getAuth,signInWithEmailAndPassword,signOut,onAuthStateChanged,createUserWithEmailAndPassword,reauthenticateWithCredential,EmailAuthProvider,updatePassword} from "https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js";
-import {getFirestore,doc,getDoc,setDoc,updateDoc,collection,getDocs,query,where,addDoc,deleteDoc} from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
+import {getFirestore,doc,getDoc,setDoc,updateDoc,collection,getDocs,query,where,addDoc,deleteDoc,onSnapshot} from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
 import {firebaseConfig,DOMAIN} from "./firebase-config.js";
 
 const fb = initializeApp(firebaseConfig);
@@ -27,6 +27,8 @@ const shours = () => S.hours || (tm(S.end) - tm(S.start)) / 60;
 // التأخير لحد "بداية الخصم" بدون خصم، وبعدها ساعة عن كل ساعة تأخير (أو جزء منها)
 const grace = () => S.deductFrom ? Math.max(0, tm(S.deductFrom) - tm(S.start)) : 60;
 const lateDedH = l => l > grace() ? Math.ceil((l - grace()) / 60) : 0;
+const hourlyOf = e => (e.type === "daily" ? e.rate : e.rate / 30) / shours();
+const otRateOf = e => e.otRate || hourlyOf(e) * 1.5;
 const otHours = out => { const o = tm(out) - tm(S.end); return o > 0 ? Math.floor(o / 15) / 4 : 0; };
 
 // ---------- حساب المرتب ----------
@@ -82,10 +84,11 @@ onAuthStateChanged(auth, async u => {
 });
 
 const shell = (body, nav = "") => {
-  app.innerHTML = `<header><b>👤 ${esc(me.name)}</b><span><button class="btn" id="pwb">🔑 كلمة المرور</button> <button class="btn" id="out">خروج</button></span></header>
+  app.innerHTML = `<header><b>👤 ${esc(me.name)}</b><span>${me.role === "admin" ? "" : '<button class="btn" id="bell">🔔 <b id="bc"></b></button> '}<button class="btn" id="pwb">🔑 كلمة المرور</button> <button class="btn" id="out">خروج</button></span></header>
   <div class="wrap">${nav}<div id="main">${body}</div></div>`;
-  $("#out").onclick = () => signOut(auth);
+  $("#out").onclick = () => { if (unsubN) unsubN(); unsubN = null; signOut(auth); };
   $("#pwb").onclick = pwDialog;
+  if ($("#bell")) $("#bell").onclick = notifDialog;
 };
 
 // ---------- الأدمن ----------
@@ -99,6 +102,49 @@ async function adminView() {
   shell("", `<nav>${Object.entries(tabs).map(([k, v]) => `<button data-t="${k}" class="${k === tab ? "on" : ""}">${v}</button>`).join("")}</nav>`);
   document.querySelectorAll("nav button").forEach(b => b.onclick = () => { tab = b.dataset.t; adminView(); });
   ({home: homeTab, emps: empsTab, att: attTab, pay: payTab})[tab]();
+}
+
+// ---------- الإشعارات (للموظف) ----------
+let unsubN = null, notifs = [], firstN = true;
+function startNotifs() {
+  if (unsubN) unsubN();
+  firstN = true;
+  unsubN = onSnapshot(query(collection(db, "notifications"), where("uid", "==", me.uid)), snap => {
+    notifs = snap.docs.map(d => ({id: d.id, ...d.data()})).sort(byNew);
+    const un = notifs.filter(n => !n.read).length;
+    if ($("#bc")) $("#bc").textContent = un || "";
+    if ($("#bell")) $("#bell").classList.toggle("pri", un > 0);
+    if (!firstN) snap.docChanges().forEach(ch => { if (ch.type === "added" && !ch.doc.data().read) sysNotify(ch.doc.data()); });
+    firstN = false;
+    if ($("#nl")) renderNotifs();
+  });
+}
+function sysNotify(n) {
+  try {
+    if (!("Notification" in window) || Notification.permission !== "granted") return;
+    const o = {body: n.body || "", icon: "icons/icon-192.png", tag: "n" + n.ts};
+    navigator.serviceWorker && navigator.serviceWorker.getRegistration
+      ? navigator.serviceWorker.getRegistration().then(r => r ? r.showNotification(n.title, o) : new Notification(n.title, o)).catch(() => {})
+      : new Notification(n.title, o);
+  } catch (e) {}
+}
+function renderNotifs() {
+  $("#nl").innerHTML = notifs.length ? notifs.map(n => `<div style="padding:8px 0;border-bottom:1px solid var(--bd)"><b>${n.read ? "" : "🔴 "}${esc(n.title)}</b><br>${esc(n.body || "")}<br><small style="color:var(--mut)">${dt(n)}</small></div>`).join("") : "<p>مفيش إشعارات</p>";
+}
+function notifDialog() {
+  const d = document.createElement("dialog");
+  d.style.cssText = "border:1px solid var(--bd);border-radius:12px;background:var(--card);color:var(--txt);padding:16px;max-width:92vw;width:380px;max-height:80vh;overflow:auto";
+  d.innerHTML = `<h3>🔔 الإشعارات</h3><div id="nl"></div><div style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap"><button class="btn" id="nperm">🔔 تفعيل تنبيهات الجهاز</button><button class="btn pri" id="nx">إغلاق</button></div>`;
+  document.body.appendChild(d); d.showModal(); renderNotifs();
+  const perm = d.querySelector("#nperm");
+  if (!("Notification" in window) || Notification.permission === "granted") perm.style.display = "none";
+  perm.onclick = async () => { const r = await Notification.requestPermission(); if (r === "granted") perm.style.display = "none"; };
+  const close = async () => {
+    const un = notifs.filter(n => !n.read); d.close(); d.remove();
+    for (const n of un) await updateDoc(doc(db, "notifications", n.id), {read: true}).catch(() => {});
+  };
+  d.querySelector("#nx").onclick = close;
+  d.addEventListener("cancel", ev => { ev.preventDefault(); close(); });
 }
 
 function pwDialog() {
@@ -137,6 +183,8 @@ async function resetEmp(e) {
     for (const d of as.docs) { const a = d.data(); await setDoc(doc(db, "attendance", nu + "_" + a.date), {...a, uid: nu}); await deleteDoc(doc(db, "attendance", d.id)); }
     const js = await getDocs(query(collection(db, "adjustments"), where("uid", "==", uid)));
     for (const d of js.docs) await updateDoc(doc(db, "adjustments", d.id), {uid: nu});
+    const ns = await getDocs(query(collection(db, "notifications"), where("uid", "==", uid)));
+    for (const d of ns.docs) await updateDoc(doc(db, "notifications", d.id), {uid: nu});
     await deleteDoc(doc(db, "users", uid));
     alert(`تم. ${e.name} يدخل باسم المستخدم "${e.username}" وكلمة المرور الجديدة.`);
     adminView();
@@ -253,18 +301,23 @@ async function attTab() {
     if (!e || e.active === false) return "❌ كود غير معروف أو حساب موقوف";
     const d = today(), t = nowT(), ref = doc(db, "attendance", uid + "_" + d), sn = await getDoc(ref);
     const a = sn.exists() ? sn.data() : {uid, date: d, month: d.slice(0, 7), status: "present", ot: 0};
-    let txt;
+    let txt, nt;
     if (mode === "in") {
       if (a.in) return `⚠️ ${e.name}: اتحضّر قبل كده الساعة ${a.in}`;
       a.in = t; a.status = "present"; const l = tm(t) - tm(S.start);
       txt = `${e.name}: حضور ${t}` + (lateDedH(l) ? ` — متأخر ${l} د (خصم ${lateDedH(l)} ساعة)` : l > 0 ? ` — متأخر ${l} د (ضمن السماح)` : "");
+      const h = lateDedH(l);
+      nt = {title: `تم تسجيل حضورك الساعة ${t}`, body: l <= 0 ? "في الميعاد 👍" : h ? `متأخر ${l} دقيقة — خصم ${h} ساعة (${money(h * hourlyOf(e))})` : `متأخر ${l} دقيقة — ضمن السماح، بدون خصم`};
     } else {
       if (!a.in) return `⚠️ ${e.name}: لسه ما اتحضّرش النهارده`;
       if (a.out) return `⚠️ ${e.name}: سجّل انصراف قبل كده الساعة ${a.out}`;
       a.out = t; const o = tm(t) - tm(S.end); a.ot = o > 0 ? Math.floor(o / 15) / 4 : 0;
       txt = `${e.name}: انصراف ${t}` + (a.ot ? ` — إضافي ${a.ot} س` : "");
+      nt = {title: `تم تسجيل انصرافك الساعة ${t}`, body: a.ot ? `إضافي ${a.ot} ساعة (${money(a.ot * otRateOf(e))})` : "لا يوجد إضافي"};
     }
     await setDoc(ref, a); if ($("#d").value === d) load();
+    try { await addDoc(collection(db, "notifications"), {uid, title: nt.title, body: nt.body, kind: mode, month: a.month, ts: Date.now(), read: false}); }
+    catch (err) { txt += " (الإشعار ما اتبعتش)"; }
     return "✅ " + txt;
   };
   let stream, raf;
@@ -346,7 +399,10 @@ async function payTab() {
       <div class="card tw"><table><tr><th>الموظف</th><th>النوع</th><th>المبلغ</th><th>السبب</th><th>التاريخ</th><th></th></tr>${adjs.slice().sort(byNew).map(a => `<tr><td>${esc((emps.find(e => e.uid === a.uid) || {}).name)}</td>
       <td>${KIND[a.kind] || a.kind}</td><td>${money(a.amount)}</td><td>${esc(a.reason)}</td><td>${dt(a)}</td><td><button class="btn bad" data-del="${a.id}">حذف</button></td></tr>`).join("")}</table></div>`;
     $("#af").onsubmit = async ev => { ev.preventDefault();
-      await addDoc(collection(db, "adjustments"), {uid: $("#ae").value, month: m, kind: $("#ak").value, amount: +$("#aa").value, reason: $("#ar").value, ts: Date.now()}); load(); };
+      const rec = {uid: $("#ae").value, month: m, kind: $("#ak").value, amount: +$("#aa").value, reason: $("#ar").value, ts: Date.now()};
+      await addDoc(collection(db, "adjustments"), rec);
+      try { await addDoc(collection(db, "notifications"), {uid: rec.uid, title: `${KIND[rec.kind]}: ${money(rec.amount)}`, body: rec.reason ? `السبب: ${rec.reason}` : "", kind: rec.kind, amount: rec.amount, month: m, ts: rec.ts, read: false}); }
+      catch (err) { alert("اتسجلت المعاملة، لكن الإشعار ما اتبعتش (" + (err.code || err.message) + ") — حدّث قواعد Firestore"); } load(); };
     $("#prn").onclick = () => window.print();
     $("#xls").onclick = () => {
       if (!sheet) return;
@@ -385,6 +441,7 @@ async function payTab() {
 async function empView() {
   shell(`<div class="card noprint" style="text-align:center"><h3>كود الحضور الخاص بك</h3><div id="qr" style="display:inline-block;background:#fff;padding:10px;border-radius:8px"></div><div style="margin-top:8px">ميعاد الحضور <b>${S.start}</b> — الانصراف <b>${S.end}</b> — الخصم بعد <b>${hm(tm(S.start) + grace())}</b></div></div><div class="card"><label style="max-width:200px">الشهر<input type="month" id="m" value="${today().slice(0, 7)}"></label> <button class="btn noprint" onclick="window.print()">🖨️ طباعة / PDF</button></div><div id="rep"></div>`);
   if (window.QRCode) new QRCode($("#qr"), {text: "HR:" + me.uid, width: 180, height: 180}); else $("#qr").textContent = "HR:" + me.uid;
+  startNotifs();
   const load = async () => {
     const m = $("#m").value;
     const [as, js] = await Promise.all([

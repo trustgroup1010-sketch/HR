@@ -21,6 +21,16 @@ service cloud.firestore {
       allow read: if request.auth != null && (request.auth.uid == id || isAdmin());
       allow write: if isAdmin();
     }
+    match /logins/{id} {
+      allow get: if true;
+      allow write: if isAdmin();
+    }
+    match /notifications/{id} {
+      allow read: if request.auth != null && (isAdmin() || resource.data.uid == request.auth.uid);
+      allow create, delete: if isAdmin();
+      allow update: if isAdmin() || (request.auth != null && resource.data.uid == request.auth.uid
+                       && request.resource.data.diff(resource.data).affectedKeys().hasOnly(["read"]));
+    }
     match /settings/{id} {
       allow read: if request.auth != null;
       allow write: if isAdmin();
@@ -41,3 +51,9 @@ service cloud.firestore {
 - **بالشهر:** المرتب − (المرتب ÷ 30 × أيام الغياب) + الإضافي + المكافآت − الخصومات.
 - **باليومية:** (أيام الحضور × اليومية) + الإضافي + المكافآت − الخصومات.
 - **الإضافي:** ساعات × سعر الساعة الإضافي، ولو مش محدد يُحسب تلقائياً = (اليومية ÷ ساعات العمل) × 1.5.
+
+## تثبيت كتطبيق على الموبايل (PWA)
+1. ارفع النظام على https (Firebase Hosting أو GitHub Pages).
+2. أندرويد (Chrome): القائمة ⋮ ← **Install app** أو **Add to Home screen**.
+3. آيفون (Safari): زر المشاركة ← **Add to Home Screen**.
+4. هيظهر بأيقونة على الشاشة الرئيسية ويفتح بملء الشاشة، وكاميرا مسح الـ QR بتشتغل.
